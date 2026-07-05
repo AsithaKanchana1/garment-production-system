@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-07-05 (multi-line/department recorder assignments + access scoping)
+- Added a `public.recorder_assignments` junction table to [supabase/schema.sql](/mnt/Projects/GIT/garment-production-system/supabase/schema.sql) so a single recorder account can be assigned to multiple department + line combinations (e.g. Sewing Line 1 and Sewing Line 2, or Sewing Line 1 and Ironing), instead of the old single `department_id`/`line_no` per profile.
+  - Columns: `profile_id`, `department_id`, `line_no`, unique per `(profile_id, department_id, line_no)`.
+  - New helper function `public.is_assigned_to_line(user_uuid, dept_id, line)` checks membership in this table.
+  - New RLS policies: recorders can read only their own assignment rows (`Recorder assignments readable by self or management`), and only admins can insert/update/delete assignments (`Recorder assignments manageable by admin`) — recorders cannot self-assign to new lines/departments.
+  - Reworked the recorder-scope checks on `production_logs` (insert) and `po_profiles` (select/insert/update) to call `is_assigned_to_line()` instead of comparing against the single `profiles.department_id`/`line_no` columns. This is the actual enforcement of "a Line 1 recorder cannot touch Iron department data unless explicitly assigned to it" — access is denied at the database/RLS layer, not just hidden in the UI.
+  - `profiles.department_id`/`line_no` are kept as the recorder's "primary" assignment for metadata/display and `handle_new_user()` seeding, but are no longer the security boundary.
+- Reworked admin user creation:
+  - [web/app/api/admin/users/route.js](/mnt/Projects/GIT/garment-production-system/web/app/api/admin/users/route.js) now accepts an `assignments: [{ department_id, line_no }, ...]` array instead of a single `department_id`/`line_no`. It validates/dedupes the array, requires at least one assignment for `role: 'recorder'`, sets the first assignment as the profile's primary department/line, and inserts every assignment into `recorder_assignments` via the service-role client.
+  - [web/components/DesktopDashboard.jsx](/mnt/Projects/GIT/garment-production-system/web/components/DesktopDashboard.jsx) "Create new user" form replaces the single Department + Line No fields with a dynamic "Line assignments" builder (only shown for role `recorder`): add/remove as many department + line rows as needed, so one recorder account can be created with access to multiple lines/departments in one step.
+- Updated the recorder data-entry flow in [web/components/MobileRecorder.jsx](/mnt/Projects/GIT/garment-production-system/web/components/MobileRecorder.jsx):
+  - Fetches the signed-in recorder's own rows from `recorder_assignments` and shows a "Working line" pill selector when they have one or more assignments (e.g. "Sewing · Line 1", "Ironing · Line 2"), so a recorder covering multiple lines/departments can switch context.
+  - All downstream state (PO/Style profile list, hourly metric submission) is now scoped to the currently selected assignment's `department_id`/`line_no`, so a recorder can never log data or manage profiles for a department they were not explicitly granted access to when their account was created.
+  - Shows a clear empty-state message if the recorder has zero assignments yet.
+- Verified with `npx next build` inside `web/` — the production build completes successfully with no new errors.
+
+## 2026-07-05 (recorder UX overhaul: PO/Style profiles, responsive fix, free-form entry)
+- Fixed a mobile viewport bug where the app rendered at desktop width on phones (forcing pinch-zoom/drag to use it): added a Next.js `viewport` export to [web/app/layout.jsx](/mnt/Projects/GIT/garment-production-system/web/app/layout.jsx) (`width: 'device-width', initialScale: 1, maximumScale: 1, viewportFit: 'cover'`).
+- Fixed recorder access on PC/laptop: [web/components/ResponsiveWorkspace.jsx](/mnt/Projects/GIT/garment-production-system/web/components/ResponsiveWorkspace.jsx) no longer hides `MobileRecorder` behind `block md:hidden` (which previously showed a "optimized for mobile" placeholder on desktop). Recorders now get the same data-entry UI on any screen size, centered in a max-width container on larger viewports. Admin/management desktop-only behavior is unchanged.
+- Added recorder-managed **PO / Style Profiles** so recorders no longer retype style code + PO number for every hourly entry:
+  - New `public.po_profiles` table in [supabase/schema.sql](/mnt/Projects/GIT/garment-production-system/supabase/schema.sql) with `style_no`, `color`, `po_number`, `cut_number`, `hourly_target`, `notes`, and a `status` (`active`/`completed`) column.
+  - New `public.po_profile_status` enum, `idx_po_profiles_department_line_status` index, and a `set_po_profiles_updated_at` trigger.
+  - New `public.enforce_po_profile_update()` trigger function + `enforce_po_profile_update_trigger`: recorders may only flip a profile's `status` from `active` to `completed` (locking it) and cannot change any other field or reopen a completed profile; admins/management are unrestricted by this trigger (RLS governs their access instead).
+  - New RLS policies: `Po profiles readable by role and scope` (recorders only ever see `status = 'active'` rows scoped to their own department/line — completed/old POs disappear from their view), `Po profiles insertable by recorder or management`, `Po profiles updatable by scope`, and `Po profiles deletable by admin`.
+  - Added nullable `po_profile_id` column (+ `idx_production_logs_po_profile` index) to `public.production_logs`, and tightened the existing `Recorders can insert their own production logs` policy so any attached `po_profile_id` must be `active` and match the log's department/line.
+- Rewrote [web/components/MobileRecorder.jsx](/mnt/Projects/GIT/garment-production-system/web/components/MobileRecorder.jsx):
+  - Removed the free-text Style code / PO number inputs and the old `styles` table lookup; replaced with a PO/Style profile picker (select an existing active profile, or use "+ New profile" to create one with Style No, Color, PO Number, Cut Number, Hourly Target, and Notes).
+  - Added a "Mark PO complete" action (with a confirmation prompt) that locks the selected profile; it then disappears from the recorder's active list.
+  - Removed the `[-25, -10, -1, 1, 10, 25]` stepper button grid entirely. Each metric (`qty_cut`, `qty_line_in`, `qty_line_out`, `qty_qc_passed`, `qty_hanger_out`, `qty_iron`, `qty_warehouse_in`) is now a plain number input defaulting to blank; any field left empty is treated as `0` on save, so recorders never have to fill in every field for every hourly entry.
+  - `handleSubmit` now requires a selected PO profile, and submits `po_profile_id` + `po_number` (sourced from the profile) instead of resolving a style by manually typed code.
+  - Layout uses responsive `sm:`/`lg:` grid breakpoints for the profile picker and metric inputs so it reads well on both phone and desktop widths.
+- Verified with `npx next build` inside `web/` — the production build completes successfully with no new errors.
+
 ## 2026-07-05 (documentation sync)
 - Updated the repo documentation to reflect the current implementation status:
   - department-based assignments (`department_id` + `line_no`)

@@ -1,6 +1,8 @@
 -- Canonical Supabase schema for Garment Factory Production System
 
 drop table if exists public.production_logs cascade;
+drop table if exists public.po_profiles cascade;
+drop table if exists public.recorder_assignments cascade;
 drop table if exists public.profiles cascade;
 drop table if exists public.production_orders cascade;
 drop table if exists public.monthly_goals cascade;
@@ -12,6 +14,12 @@ create extension if not exists "pgcrypto";
 
 do $$ begin
   create type public.user_role as enum ('admin', 'management', 'recorder');
+exception
+  when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create type public.po_profile_status as enum ('active', 'completed');
 exception
   when duplicate_object then null;
 end $$;
@@ -47,6 +55,33 @@ create table public.profiles (
   updated_at timestamptz not null default now()
 );
 
+create table public.recorder_assignments (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid not null references public.profiles(id) on delete cascade,
+  department_id bigint not null references public.departments(id) on delete cascade,
+  line_no integer not null,
+  created_at timestamptz not null default now(),
+  unique (profile_id, department_id, line_no)
+);
+
+create table public.po_profiles (
+  id uuid primary key default gen_random_uuid(),
+  department_id bigint not null references public.departments(id) on delete restrict,
+  line_no integer not null,
+  style_no text not null,
+  color text,
+  po_number text not null,
+  cut_number text,
+  hourly_target integer not null default 0,
+  notes text,
+  status public.po_profile_status not null default 'active',
+  created_by uuid references public.profiles(id) on delete set null,
+  locked_by uuid references public.profiles(id) on delete set null,
+  locked_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table public.production_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles(id) on delete cascade,
@@ -54,6 +89,7 @@ create table public.production_logs (
   line_no integer not null,
   style_id uuid references public.styles(id) on delete set null,
   po_number text,
+  po_profile_id uuid references public.po_profiles(id) on delete set null,
   time_slot timestamptz not null,
   qty_cut integer not null default 0,
   qty_line_in integer not null default 0,
@@ -94,8 +130,12 @@ create table public.production_orders (
 
 create index if not exists idx_departments_name on public.departments (name);
 create index if not exists idx_profiles_department_line on public.profiles (department_id, line_no);
+create index if not exists idx_po_profiles_department_line_status on public.po_profiles (department_id, line_no, status);
+create index if not exists idx_recorder_assignments_profile on public.recorder_assignments (profile_id);
+create index if not exists idx_recorder_assignments_department_line on public.recorder_assignments (department_id, line_no);
 create index if not exists idx_production_logs_day_department on public.production_logs (created_at, department_id, line_no);
 create index if not exists idx_production_logs_style on public.production_logs (style_id);
+create index if not exists idx_production_logs_po_profile on public.production_logs (po_profile_id);
 create index if not exists idx_monthly_goals_month on public.monthly_goals (goal_month);
 create index if not exists idx_production_orders_month_style on public.production_orders (month_key, style_id, po_number);
 
@@ -180,6 +220,60 @@ as $$
   );
 $$;
 
+create or replace function public.is_assigned_to_line(user_uuid uuid, dept_id bigint, line integer)
+returns boolean
+language sql
+stable
+as $$
+  select exists (
+    select 1
+    from public.recorder_assignments
+    where profile_id = user_uuid
+      and department_id = dept_id
+      and line_no = line
+  );
+$$;
+
+create or replace function public.enforce_po_profile_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  acting_role public.user_role;
+begin
+  select role into acting_role from public.profiles where id = auth.uid();
+
+  if acting_role = 'recorder' then
+    if old.status <> 'active' then
+      raise exception 'Only management can modify a completed profile.';
+    end if;
+
+    if new.status <> 'completed' then
+      raise exception 'Recorders can only mark a profile as completed.';
+    end if;
+
+    if new.style_no <> old.style_no
+      or new.po_number <> old.po_number
+      or coalesce(new.cut_number, '') <> coalesce(old.cut_number, '')
+      or coalesce(new.color, '') <> coalesce(old.color, '')
+      or new.hourly_target <> old.hourly_target
+      or coalesce(new.notes, '') <> coalesce(old.notes, '')
+      or new.department_id <> old.department_id
+      or new.line_no <> old.line_no
+    then
+      raise exception 'Recorders cannot edit profile details.';
+    end if;
+
+    new.locked_by := auth.uid();
+    new.locked_at := now();
+  end if;
+
+  return new;
+end;
+$$;
+
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
 after insert on auth.users
@@ -194,6 +288,16 @@ drop trigger if exists set_profiles_updated_at on public.profiles;
 create trigger set_profiles_updated_at
 before update on public.profiles
 for each row execute procedure public.set_updated_at();
+
+drop trigger if exists set_po_profiles_updated_at on public.po_profiles;
+create trigger set_po_profiles_updated_at
+before update on public.po_profiles
+for each row execute procedure public.set_updated_at();
+
+drop trigger if exists enforce_po_profile_update_trigger on public.po_profiles;
+create trigger enforce_po_profile_update_trigger
+before update on public.po_profiles
+for each row execute procedure public.enforce_po_profile_update();
 
 drop trigger if exists set_styles_updated_at on public.styles;
 create trigger set_styles_updated_at
@@ -219,6 +323,8 @@ alter table public.departments enable row level security;
 alter table public.styles enable row level security;
 alter table public.profiles enable row level security;
 alter table public.production_logs enable row level security;
+alter table public.po_profiles enable row level security;
+alter table public.recorder_assignments enable row level security;
 alter table public.monthly_goals enable row level security;
 alter table public.production_orders enable row level security;
 
@@ -332,8 +438,17 @@ do $$ begin
       from public.profiles
       where id = auth.uid()
         and is_active = true
-        and department_id = production_logs.department_id
-        and line_no = production_logs.line_no
+    )
+    and public.is_assigned_to_line(auth.uid(), production_logs.department_id, production_logs.line_no)
+    and (
+      production_logs.po_profile_id is null
+      or exists (
+        select 1 from public.po_profiles
+        where id = production_logs.po_profile_id
+          and status = 'active'
+          and department_id = production_logs.department_id
+          and line_no = production_logs.line_no
+      )
     )
   );
 exception when duplicate_object then null;
@@ -353,5 +468,110 @@ do $$ begin
   on public.production_logs
   for delete
   using (public.is_admin(auth.uid()));
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Po profiles readable by role and scope"
+  on public.po_profiles
+  for select
+  using (
+    public.is_admin(auth.uid())
+    or public.is_management(auth.uid())
+    or (
+      status = 'active'
+      and exists (
+        select 1
+        from public.profiles
+        where id = auth.uid()
+          and is_active = true
+      )
+      and public.is_assigned_to_line(auth.uid(), po_profiles.department_id, po_profiles.line_no)
+    )
+  );
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Po profiles insertable by recorder or management"
+  on public.po_profiles
+  for insert
+  with check (
+    public.is_admin(auth.uid())
+    or public.is_management(auth.uid())
+    or (
+      public.is_recorder(auth.uid())
+      and status = 'active'
+      and exists (
+        select 1
+        from public.profiles
+        where id = auth.uid()
+          and is_active = true
+      )
+      and public.is_assigned_to_line(auth.uid(), po_profiles.department_id, po_profiles.line_no)
+    )
+  );
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Po profiles updatable by scope"
+  on public.po_profiles
+  for update
+  using (
+    public.is_admin(auth.uid())
+    or public.is_management(auth.uid())
+    or (
+      exists (
+        select 1
+        from public.profiles
+        where id = auth.uid()
+          and is_active = true
+      )
+      and public.is_assigned_to_line(auth.uid(), po_profiles.department_id, po_profiles.line_no)
+    )
+  )
+  with check (
+    public.is_admin(auth.uid())
+    or public.is_management(auth.uid())
+    or (
+      exists (
+        select 1
+        from public.profiles
+        where id = auth.uid()
+          and is_active = true
+      )
+      and public.is_assigned_to_line(auth.uid(), po_profiles.department_id, po_profiles.line_no)
+    )
+  );
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Po profiles deletable by admin"
+  on public.po_profiles
+  for delete
+  using (public.is_admin(auth.uid()));
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Recorder assignments readable by self or management"
+  on public.recorder_assignments
+  for select
+  using (
+    auth.uid() = profile_id
+    or public.is_admin(auth.uid())
+    or public.is_management(auth.uid())
+  );
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Recorder assignments manageable by admin"
+  on public.recorder_assignments
+  for all
+  using (public.is_admin(auth.uid()))
+  with check (public.is_admin(auth.uid()));
 exception when duplicate_object then null;
 end $$;
