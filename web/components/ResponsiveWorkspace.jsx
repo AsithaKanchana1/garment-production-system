@@ -92,14 +92,17 @@ export default function ResponsiveWorkspace({ initialLogs = [] }) {
   }
 
   return (
-    <main className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(34,211,238,0.18),_transparent_32%),linear-gradient(180deg,_#020617_0%,_#0f172a_48%,_#111827_100%)] px-4 py-6 text-slate-100 md:px-8">
+    <main className="min-h-screen bg-[radial-gradient(circle_at_top_left,_rgba(45,212,191,0.18),_transparent_28%),radial-gradient(circle_at_top_right,_rgba(251,191,36,0.14),_transparent_24%),radial-gradient(circle_at_bottom,_rgba(99,102,241,0.12),_transparent_30%),linear-gradient(180deg,_#020617_0%,_#0b1120_45%,_#111827_100%)] px-4 py-6 text-slate-100 md:px-8">
       <div className="mx-auto flex max-w-7xl flex-col gap-4">
-        <header className="rounded-3xl border border-white/10 bg-white/5 px-5 py-4 shadow-lg shadow-cyan-950/20 backdrop-blur">
+        <header className="rounded-[2rem] border border-white/10 bg-white/5 px-5 py-4 shadow-lg shadow-cyan-950/20 backdrop-blur">
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div>
               <p className="text-xs uppercase tracking-[0.28em] text-cyan-300/80">Garment Factory Production System</p>
               <h1 className="mt-1 text-2xl font-semibold text-white">{profile.full_name || session.user.email}</h1>
               <p className="text-sm text-slate-300">{message}</p>
+              <p className="mt-1 text-xs text-slate-400">
+                {profile.departments?.name ? `${profile.departments.name} · Line No ${profile.line_no ?? '-'}` : 'Monthly performance cockpit'}
+              </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <div className="rounded-full border border-cyan-400/20 bg-cyan-400/10 px-4 py-2 text-sm text-cyan-100">

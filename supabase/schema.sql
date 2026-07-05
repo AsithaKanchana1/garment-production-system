@@ -2,6 +2,8 @@
 
 drop table if exists public.production_logs cascade;
 drop table if exists public.profiles cascade;
+drop table if exists public.production_orders cascade;
+drop table if exists public.monthly_goals cascade;
 drop table if exists public.styles cascade;
 drop table if exists public.departments cascade;
 drop table if exists public.lines cascade;
@@ -65,10 +67,37 @@ create table public.production_logs (
   updated_at timestamptz not null default now()
 );
 
+create table public.monthly_goals (
+  id uuid primary key default gen_random_uuid(),
+  goal_month date not null unique,
+  title text not null default 'Monthly factory target',
+  target_quantity integer not null default 0,
+  notes text,
+  created_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table public.production_orders (
+  id uuid primary key default gen_random_uuid(),
+  style_id uuid not null references public.styles(id) on delete cascade,
+  po_number text not null,
+  month_key date not null,
+  target_quantity integer not null default 0,
+  notes text,
+  created_by uuid references public.profiles(id) on delete set null,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (style_id, po_number, month_key)
+);
+
 create index if not exists idx_departments_name on public.departments (name);
 create index if not exists idx_profiles_department_line on public.profiles (department_id, line_no);
 create index if not exists idx_production_logs_day_department on public.production_logs (created_at, department_id, line_no);
 create index if not exists idx_production_logs_style on public.production_logs (style_id);
+create index if not exists idx_monthly_goals_month on public.monthly_goals (goal_month);
+create index if not exists idx_production_orders_month_style on public.production_orders (month_key, style_id, po_number);
 
 create or replace function public.set_updated_at()
 returns trigger
@@ -176,10 +205,22 @@ create trigger set_production_logs_updated_at
 before update on public.production_logs
 for each row execute procedure public.set_updated_at();
 
+drop trigger if exists set_monthly_goals_updated_at on public.monthly_goals;
+create trigger set_monthly_goals_updated_at
+before update on public.monthly_goals
+for each row execute procedure public.set_updated_at();
+
+drop trigger if exists set_production_orders_updated_at on public.production_orders;
+create trigger set_production_orders_updated_at
+before update on public.production_orders
+for each row execute procedure public.set_updated_at();
+
 alter table public.departments enable row level security;
 alter table public.styles enable row level security;
 alter table public.profiles enable row level security;
 alter table public.production_logs enable row level security;
+alter table public.monthly_goals enable row level security;
+alter table public.production_orders enable row level security;
 
 do $$ begin
   create policy "Departments readable by authenticated users"
@@ -203,6 +244,15 @@ do $$ begin
   on public.styles
   for select
   using (auth.role() = 'authenticated');
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Styles manageable by management or admin"
+  on public.styles
+  for all
+  using (public.is_admin(auth.uid()) or public.is_management(auth.uid()))
+  with check (public.is_admin(auth.uid()) or public.is_management(auth.uid()));
 exception when duplicate_object then null;
 end $$;
 
@@ -233,6 +283,40 @@ do $$ begin
     or auth.uid() = user_id
     or public.is_recorder(auth.uid())
   );
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Monthly goals readable by authenticated users"
+  on public.monthly_goals
+  for select
+  using (auth.role() = 'authenticated');
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Monthly goals manageable by management or admin"
+  on public.monthly_goals
+  for all
+  using (public.is_admin(auth.uid()) or public.is_management(auth.uid()))
+  with check (public.is_admin(auth.uid()) or public.is_management(auth.uid()));
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Production orders readable by authenticated users"
+  on public.production_orders
+  for select
+  using (auth.role() = 'authenticated');
+exception when duplicate_object then null;
+end $$;
+
+do $$ begin
+  create policy "Production orders manageable by management or admin"
+  on public.production_orders
+  for all
+  using (public.is_admin(auth.uid()) or public.is_management(auth.uid()))
+  with check (public.is_admin(auth.uid()) or public.is_management(auth.uid()));
 exception when duplicate_object then null;
 end $$;
 

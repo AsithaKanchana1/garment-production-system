@@ -1,7 +1,7 @@
 import ResponsiveWorkspace from '../components/ResponsiveWorkspace'
-import { getTodaysProductionLogs } from '../lib/productionLogs'
+import { getCurrentMonthProductionLogs } from '../lib/productionLogs'
 
 export default async function Page() {
-  const initialLogs = await getTodaysProductionLogs()
+  const initialLogs = await getCurrentMonthProductionLogs()
   return <ResponsiveWorkspace initialLogs={initialLogs} />
 }

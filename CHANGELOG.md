@@ -1,18 +1,36 @@
 # Changelog
 
+## 2026-07-05 (documentation sync)
+- Updated the repo documentation to reflect the current implementation status:
+  - department-based assignments (`department_id` + `line_no`)
+  - shared logout control in the workspace header
+  - management cockpit with summary and PO detail tabs
+  - monthly factory goals separate from PO target quantities
+  - progress rings, bar charts, and PO comparison views for management
+- Documented the current schema additions in [supabase/schema.sql](/mnt/Projects/GIT/garment-production-system/supabase/schema.sql):
+  - `monthly_goals`
+  - `production_orders`
+  - management/admin RLS for goal and PO maintenance
+- Noted that the current application build remains green after the dashboard and schema changes.
+
 ## 2026-07-05 (department model + admin workflows)
 - Migrated the production model from a single `line_id` to `department_id` + `line_no` so multiple departments can each maintain their own line numbering.
 - Rewrote [supabase/schema.sql](/mnt/Projects/GIT/garment-production-system/supabase/schema.sql) to include:
   - `departments`, `styles`, `profiles`, and `production_logs`
+  - `monthly_goals` for management-set monthly factory targets
+  - `production_orders` for style/PO target quantities within a month
   - auth signup trigger `handle_new_user()` that seeds department/line assignments from user metadata
-  - RLS policies for department reads, recorder inserts, and admin update/delete access
+  - RLS policies for department reads, recorder inserts, goal management, PO target management, and admin update/delete access
 - Updated [web/components/MobileRecorder.jsx](/mnt/Projects/GIT/garment-production-system/web/components/MobileRecorder.jsx) to load the assigned department and submit `department_id` + `line_no` into `production_logs`.
 - Updated [web/components/DesktopDashboard.jsx](/mnt/Projects/GIT/garment-production-system/web/components/DesktopDashboard.jsx) to:
-  - group logs by department, line number, and style
+  - render a tabbed management cockpit with summary and PO-detail views
+  - show monthly goals versus actual production with charts and progress rings
+  - show PO target versus actual charts per style and PO
+  - add management forms for monthly goals and style/PO target quantities
   - add admin tools for creating departments
   - add admin tools for creating new users with department + line assignment
   - keep inline edit controls for production corrections
-- Updated [web/components/ResponsiveWorkspace.jsx](/mnt/Projects/GIT/garment-production-system/web/components/ResponsiveWorkspace.jsx) and [web/lib/productionLogs.ts](/mnt/Projects/GIT/garment-production-system/web/lib/productionLogs.ts) to select department-aware profile/log fields.
+- Updated [web/components/ResponsiveWorkspace.jsx](/mnt/Projects/GIT/garment-production-system/web/components/ResponsiveWorkspace.jsx) and [web/lib/productionLogs.ts](/mnt/Projects/GIT/garment-production-system/web/lib/productionLogs.ts) to support the current-month management dashboard and department-aware profile/log fields.
 - Updated [web/app/api/admin/users/route.js](/mnt/Projects/GIT/garment-production-system/web/app/api/admin/users/route.js) and added [web/app/api/admin/departments/route.js](/mnt/Projects/GIT/garment-production-system/web/app/api/admin/departments/route.js) for admin-only user and department creation.
 - Updated [db/seed.sql](/mnt/Projects/GIT/garment-production-system/db/seed.sql) to seed departments instead of the retired `lines` table.
 - Fixed the login flow by using the project-root Supabase URL and removing the cookie-based middleware redirect trap that blocked navigation after sign-in.
